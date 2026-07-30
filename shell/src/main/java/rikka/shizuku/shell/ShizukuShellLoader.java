@@ -19,8 +19,6 @@ import java.io.File;
 import java.util.Objects;
 
 import dalvik.system.BaseDexClassLoader;
-import rikka.hidden.compat.PackageManagerApis;
-import stub.dalvik.system.VMRuntimeHidden;
 
 public class ShizukuShellLoader {
 
@@ -55,7 +53,7 @@ public class ShizukuShellLoader {
 
         String managerApplicationId = System.getenv("MANAGER_APPLICATION_ID");
         if (TextUtils.isEmpty(managerApplicationId) || "MANAGER_PKG".equals(managerApplicationId)) {
-            managerApplicationId = BuildConfig.MANAGER_APPLICATION_ID;
+            managerApplicationId = builtFor();
         }
 
         Intent intent = new Intent("rikka.shizuku.intent.action.REQUEST_BINDER")
@@ -101,19 +99,47 @@ public class ShizukuShellLoader {
         }
     }
 
-    private static void onBinderReceived(IBinder binder, String sourceDir) {
-        var base = sourceDir.substring(0, sourceDir.lastIndexOf('/'));
-        String librarySearchPath = base + "/lib/" + VMRuntimeHidden.getRuntime().vmInstructionSet();
-        String systemLibrarySearchPath = System.getProperty("java.library.path");
-        if (!TextUtils.isEmpty(systemLibrarySearchPath)) {
-            librarySearchPath += File.pathSeparatorChar + systemLibrarySearchPath;
-        }
-
+    /**
+     * The manager this dex was built for.  Gradle writes it into BuildConfig; a build with
+     * plain javac + d8 has no such class and means upstream's manager.  By name, so that this
+     * file compiles without it.
+     */
+    private static String builtFor() {
         try {
-            System.out.println("Entering shell...");
-            var classLoader = new BaseDexClassLoader(sourceDir, null, librarySearchPath, ClassLoader.getSystemClassLoader());
-            Class<?> cls = classLoader.loadClass("moe.shizuku.manager.shell.Shell");
-            cls.getDeclaredMethod("main", String[].class, String.class, IBinder.class, Handler.class)
+            return (String) Class.forName("rikka.shizuku.shell.BuildConfig")
+                    .getField("MANAGER_APPLICATION_ID").get(null);
+        } catch (ReflectiveOperationException | RuntimeException noBuildConfig) {
+            return "moe.shizuku.privileged.api";
+        }
+    }
+
+    /**
+     * Hands off to a shell client: our own rish client where it is compiled into the SAME
+     * dex as this loader (common/pkgs/rish.nix in the nix-on-droid config does that), and
+     * the manager's shell otherwise, as upstream does.
+     *
+     * Our client is reached by name through the system classloader.  Reflection rather
+     * than a direct call keeps this file free of any compile-time dependency on it, so it
+     * still compiles standalone, and the manager's own build, which has no such class,
+     * falls through to its shell.
+     *
+     * The client never returns: it calls System.exit with the remote command's real
+     * status.  Were it ever to return, control would fall back to Looper.loop() --
+     * which never returns either, since prepareMainLooper() forbids quit -- and the
+     * command would hang.  That is deliberately a deterministic hang rather than a
+     * timing-dependent wrong exit code.
+     */
+    private static void onBinderReceived(IBinder binder, String sourceDir) {
+        try {
+            Class<?> cls;
+            try {
+                cls = Class.forName("rikka.rish.nix.Client");
+            } catch (ClassNotFoundException notOurDex) {
+                System.out.println("Entering shell...");
+                cls = managerShell(sourceDir);
+            }
+            cls.getDeclaredMethod("main", String[].class, String.class,
+                            IBinder.class, Handler.class)
                     .invoke(null, args, callingPackage, binder, handler);
         } catch (ClassNotFoundException tr) {
             System.err.println("Class not found");
@@ -127,19 +153,54 @@ public class ShizukuShellLoader {
         }
     }
 
+    /**
+     * Upstream's way in: moe.shizuku.manager.shell.Shell out of the INSTALLED manager APK.
+     *
+     * Upstream reads the instruction set through stub.dalvik.system.VMRuntimeHidden, a
+     * compile-only stub that only the dev.rikka.tools.refine Gradle plugin can resolve:
+     * built with plain javac + d8 it left a dangling reference and died,
+     *
+     *   java.lang.NoClassDefFoundError: Failed resolution of:
+     *     Lstub/dalvik/system/VMRuntimeHidden;
+     *       at rikka.shizuku.shell.ShizukuShellLoader.onBinderReceived
+     *
+     * So dalvik.system.VMRuntime is asked by name here, which a program started by
+     * app_process may do, and this file needs neither the stub nor the plugin.
+     */
+    private static Class<?> managerShell(String sourceDir) throws ReflectiveOperationException {
+        var base = sourceDir.substring(0, sourceDir.lastIndexOf('/'));
+        Class<?> vm = Class.forName("dalvik.system.VMRuntime");
+        Object runtime = vm.getMethod("getRuntime").invoke(null);
+        String librarySearchPath = base + "/lib/" + vm.getMethod("vmInstructionSet").invoke(runtime);
+        String systemLibrarySearchPath = System.getProperty("java.library.path");
+        if (!TextUtils.isEmpty(systemLibrarySearchPath)) {
+            librarySearchPath += File.pathSeparatorChar + systemLibrarySearchPath;
+        }
+        var classLoader = new BaseDexClassLoader(sourceDir, null, librarySearchPath, ClassLoader.getSystemClassLoader());
+        return classLoader.loadClass("moe.shizuku.manager.shell.Shell");
+    }
+
     public static void main(String[] args) {
         ShizukuShellLoader.args = args;
 
-        String packageName;
-        var pkg = PackageManagerApis.getPackagesForUidNoThrow(Os.getuid());
-        if (pkg.size() == 1) {
-            packageName = pkg.get(0);
-        } else {
-            packageName = System.getenv("RISH_APPLICATION_ID");
-            if (TextUtils.isEmpty(packageName) || "PKG".equals(packageName)) {
-                abort("RISH_APPLICATION_ID is not set, please set this environment variable in rish to the package name of the terminal app");
-                System.exit(1);
-            }
+        // RISH_APPLICATION_ID only.  Upstream first tries the package-manager
+        // auto-detect for this uid and uses it when exactly one package matches.
+        // Dropped here for two reasons:
+        //
+        //  * it is the ONLY use of dev.rikka.hidden:compat, and unlike the hidden-API
+        //    stubs that jar must be DEXED -- keeping it would ship third-party code
+        //    inside bin/rish, which otherwise holds only this loader and our client;
+        //  * auto-detection silently outranks the environment.  Run from uid 2000 --
+        //    e.g. a nested rish session -- it resolves com.android.shell, ignores
+        //    RISH_APPLICATION_ID and attaches as the wrong package.
+        //
+        // The wrapper always exports RISH_APPLICATION_ID, and the server validates
+        // the name against getPackagesForUid(callingUid) anyway, so a wrong value
+        // fails loudly rather than silently.
+        String packageName = System.getenv("RISH_APPLICATION_ID");
+        if (TextUtils.isEmpty(packageName) || "PKG".equals(packageName)) {
+            abort("RISH_APPLICATION_ID is not set, please set this environment variable in rish to the package name of the terminal app");
+            System.exit(1);
         }
 
         ShizukuShellLoader.callingPackage = packageName;
