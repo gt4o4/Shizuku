@@ -11,9 +11,12 @@ idea.module {
 subprojects { subproject ->
     plugins.withId("com.android.base") {
         android {
-            compileSdk = 37
+            // -PcompileSdkHash=android-37.0 names the platform as the SDK has it: this plugin asks for
+            // android-37, and Google ships Android 17 as android-37.0.
+            if (rootProject.hasProperty("compileSdkHash")) compileSdkVersion(rootProject.property("compileSdkHash")) else compileSdk = 37
             buildToolsVersion = "37.0.0"
-            ndkVersion = "29.0.13113456"
+            // -PndkVersion=... for another one: a phone builds with the NDK that runs on it.
+            ndkVersion = rootProject.findProperty("ndkVersion") ?: "29.0.13113456"
             defaultConfig {
                 minSdk = 24
                 targetSdk = 37
@@ -31,5 +34,5 @@ def baseVersionName = "13.7.0"
 def isBeta = project.hasProperty("beta")
 ext {
     versionCode = gitCommitCount
-    versionName = "${baseVersionName}${if (isBeta) "-beta" else ""}-thedjchi"
+    versionName = "${baseVersionName}${if (isBeta) "-beta" else ""}-gt4o4"
 }
