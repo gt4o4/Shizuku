@@ -15,6 +15,7 @@ import androidx.annotation.RequiresApi
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import moe.shizuku.manager.ShizukuSettings
 import moe.shizuku.manager.adb.AdbClient
@@ -65,6 +66,9 @@ internal object Startup {
     /** By then a phone that goes down is down. It took one forty seconds. */
     private const val DOWN = 180_000L
 
+    /** By then Android has found the port that it has had opened. It looks once a second. */
+    private const val SETTLED = 2_000L
+
     /** Android 13 reads its networks back. Before 11 there is no wireless debugging. */
     val isNeeded = Build.VERSION.SDK_INT in Build.VERSION_CODES.R..Build.VERSION_CODES.S_V2
 
@@ -108,7 +112,7 @@ internal object Startup {
                 Thread.sleep(4000)
                 file("trial").createNewFile()
                 hold?.close()
-                note("let go of it; it is $onOrOff")
+                note("let go of it, ${hold?.said}; it is $onOrOff")
                 // Android wants the service back, and has it in a new process.
                 Process.killProcess(Process.myPid())
             }
@@ -153,7 +157,7 @@ internal object Startup {
                 note(Log.getStackTraceString(e))
             } finally {
                 hold.close()
-                note("let go of it")
+                note("let go of it, ${hold.said}")
                 file("done").writeText(boot)
                 file("under-way").delete()
             }
@@ -208,17 +212,19 @@ internal object Startup {
     }
 
     /**
-     * Android itself would have switched it off by now. Told of a network that it is in, it switches it on, as soon
-     * as it gets to that.
+     * Android itself would have switched it off by now. But told of a network that it is in it switches it on, as
+     * soon as it gets to that, and says "on" once more when it has found the port. So we look for half a minute, and
+     * not more often than this: with an answer to each "on" at once, by an observer of the setting, Android found
+     * the port of the time before and said "on" again, 48 times in 1.2 seconds.
      */
     private fun switchOff() {
         wireless = false
-        repeat(100) {
-            Thread.sleep(100)
+        repeat(15) {
+            Thread.sleep(SETTLED)
             if (goesDown) return
             if (wireless) {
                 wireless = false
-                return note("switched off again")
+                note("switched off again")
             }
         }
     }
@@ -263,22 +269,27 @@ internal object Startup {
     /** When the process was made, in milliseconds since the phone came up. The kernel counts hundredths. */
     private val began get() = File("/proc/self/stat").readText().substringAfterLast(") ").split(' ')[19].toLong() * 10
 
-    @Synchronized
-    private fun note(line: String) {
+    /** Not behind the lock of [goDown], which a line of [Hold] would wait for. */
+    private val oneLine = Any()
+
+    private fun note(line: String) = synchronized(oneLine) {
         Log.i(TAG, line)
         runCatching {
             val log = file("log")
             if (log.length() > LOG_SIZE) log.renameTo(file("1.log"))
             log.appendText("%1\$tF %1\$tT %2$.2f %3\$s\n".format(System.currentTimeMillis(), SystemClock.elapsedRealtime() / 1000.0, line))
         }
+        Unit
     }
 
     /**
      * Keeps wireless debugging on while Android wants it off.
      *
      * Android only writes the setting, and an observer of its own closes the port by what the setting is when it
-     * gets to read it. Whoever writes "on" again before that has it stay open. One write at a time from an app lost
-     * that race once in a hundred times, waiting for its turn between two processes. So the provider gets lists,
+     * gets to read it. Whoever writes "on" again before that has it stay open. To answer when Android tells of the
+     * change is too late: that observer is in the process that keeps the settings, and we heard of it after four
+     * milliseconds, with the port gone 25 times out of 25. So write all the time. One write at a time from an app
+     * lost the race once in a hundred times, waiting for its turn between two processes. So the provider gets lists,
      * which it writes without a stop, and two threads, each for the moment between two lists of the other: that
      * lost 3 times out of 2789.
      */
@@ -292,6 +303,15 @@ internal object Startup {
             until = SystemClock.elapsedRealtime() + millis
         }
 
+        private val wantedOff = AtomicInteger()
+
+        val said get() = "Android wanted it off ${wantedOff.get()} times"
+
+        init {
+            // Ours from here on, so that a list changes something only where somebody else has written.
+            wireless = true
+        }
+
         private val threads = ContentValues().run {
             put(Settings.NameValueTable.NAME, ADB_WIFI_ENABLED)
             put(Settings.NameValueTable.VALUE, "1")
@@ -300,12 +320,18 @@ internal object Startup {
                 thread(name = "hold-$it") {
                     Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
                     try {
-                        while (!isOver) resolver.bulkInsert(Settings.Global.CONTENT_URI, list)
+                        while (!isOver) if (resolver.bulkInsert(Settings.Global.CONTENT_URI, list) > 0) tell()
                     } catch (e: RuntimeException) {
                         // The system went first.
                     }
                 }
             }
+        }
+
+        /** On a thread of its own, as this one has something else to do. The first few say all there is to say. */
+        private fun tell() {
+            val times = wantedOff.incrementAndGet()
+            if (times <= 5) thread { note("Android wants it off") }
         }
 
         override fun close() {
