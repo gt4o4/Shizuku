@@ -42,6 +42,12 @@ import moe.shizuku.manager.utils.ShizukuStateMachine
 
 class AdbStartWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        // One that waited for a network, over a start of the phone even, while the server came another way.
+        if (!inputData.getBoolean(RESTART, false) && ShizukuStateMachine.update() == ShizukuStateMachine.State.RUNNING) {
+            (applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+                .cancel(ShizukuReceiverStarter.NOTIFICATION_ID)
+            return Result.success()
+        }
         try {
             updateNotification(
                 applicationContext,
@@ -202,7 +208,9 @@ class AdbStartWorker(context: Context, params: WorkerParameters) : CoroutineWork
     }
 
     companion object {
-        fun enqueue(context: Context) {
+        private const val RESTART = "restart"
+
+        fun enqueue(context: Context, restart: Boolean = false) {
             val cb = Constraints.Builder()
             if (EnvironmentUtils.isWifiRequired())
                 cb.setRequiredNetworkType(NetworkType.UNMETERED)
@@ -210,6 +218,7 @@ class AdbStartWorker(context: Context, params: WorkerParameters) : CoroutineWork
 
             val request = OneTimeWorkRequestBuilder<AdbStartWorker>()
                 .setConstraints(constraints)
+                .setInputData(workDataOf(RESTART to restart))
                 .build()
 
             WorkManager.getInstance(context).enqueueUniqueWork(
