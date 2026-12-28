@@ -28,6 +28,7 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.os.ServiceManager;
 import android.util.Log;
 
@@ -276,11 +277,33 @@ public class ShizukuService extends Service<ShizukuUserServiceManager, ShizukuCl
             } catch (RemoteException e) {
                 LOGGER.w(e, "grant WRITE_SECURE_SETTINGS");
             }
+            if (clientRecord != null && packages.size() > 1) {
+                keepManager(application.asBinder(), UserHandleCompat.getUserId(callingUid));
+            }
         }
         try {
             application.bindApplication(reply);
         } catch (Throwable e) {
             LOGGER.w(e, "attachApplication");
+        }
+    }
+
+    /**
+     * A new process of the manager is noticed by its UID, which comes up with it (BinderSender).
+     * A UID that another app shares stays up when the manager's process ends, and nothing tells of
+     * the next one: the server starts that itself then, with its binder.
+     */
+    private void keepManager(IBinder manager, int userId) {
+        long since = SystemClock.elapsedRealtime();
+        try {
+            manager.linkToDeath(() -> {
+                // Not at once: an update ends the manager as well, and brings a server of its own.
+                // And not over and over where Android has no room for it.
+                boolean brief = SystemClock.elapsedRealtime() - since < 60_000;
+                mainHandler.postDelayed(() -> sendBinderToManager(this, userId), brief ? 60_000 : 3_000);
+            }, 0);
+        } catch (RemoteException e) {
+            LOGGER.w(e, "the manager is gone already");
         }
     }
 
