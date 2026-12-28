@@ -36,23 +36,19 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
-    <permission-group
-        android:name="moe.shizuku.manager.permission-group.API"
-        android:description="@string/permission_group_description"
-        android:icon="@drawable/ic_system_icon"
-        android:label="@string/permission_group_label" />
-
     <permission
         android:name="moe.shizuku.manager.permission.MANAGER"
         android:protectionLevel="signature" />
     <uses-permission android:name="moe.shizuku.manager.permission.MANAGER" />
 
+    <!-- In no group: until the next boot Android 12 keeps a group with the name of the app that
+         declared it first, uninstalled or not, and refuses the same app under another name for it
+         (INSTALL_FAILED_DUPLICATE_PERMISSION_GROUP). -->
     <permission
         android:name="moe.shizuku.manager.permission.API_V23"
         android:description="@string/permission_description"
         android:icon="@drawable/ic_system_icon"
         android:label="@string/permission_label"
-        android:permissionGroup="moe.shizuku.manager.permission-group.API"
         android:protectionLevel="dangerous" />
     <uses-permission
         android:name="moe.shizuku.manager.permission.API_V23"
