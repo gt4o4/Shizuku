@@ -43,6 +43,10 @@ class AdbClient(private val host: String, private val port: Int, private val key
     private val outputStream get() = if (useTls) tlsOutputStream else plainOutputStream
 
     fun connect() {
+        // connectWithRetry calls this again on the same client. Left on, the greeting of the next try
+        // goes into the TLS session of the failed one, and what the user reads is "Socket closed".
+        useTls = false
+
         val socket = Socket()
         val address = InetSocketAddress(host, port)
         socket.connect(address, 5000)

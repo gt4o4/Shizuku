@@ -8,6 +8,7 @@ import android.widget.Toast
 import java.io.EOFException
 import java.net.SocketException
 import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -114,10 +115,12 @@ object AdbStarter {
                 client.connect()
                 break
             } catch (e: Exception) {
+                // adbd turns a key down that is not paired, and no second try changes that
                 if (
                     attempt == maxAttempts ||
                     e is CancellationException ||
-                    e is SocketTimeoutException
+                    e is SocketTimeoutException ||
+                    e is SSLException
                 ) throw e
                 delayTime += 1000
             }
