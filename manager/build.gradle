@@ -14,7 +14,11 @@ plugins {
 android {
     namespace = "moe.shizuku.manager"
     defaultConfig {
-        applicationId = "moe.shizuku.privileged.api"
+        // -PapplicationId=... installs the manager under another name from the start, signed
+        // with the key of the build: what Stealth mode makes of an installed one, without a
+        // second key that travels in the APK.  The server, the shell and the starter take
+        // the name from here.
+        applicationId = rootProject.findProperty("applicationId") ?: "moe.shizuku.privileged.api"
         versionCode = rootProject.ext.versionCode
         versionName = rootProject.ext.versionName
         externalNativeBuild {
@@ -66,6 +70,22 @@ android {
     lint {
         checkReleaseBuilds = false
     }
+}
+
+// -PsharedUserId=... puts the manager into the user of another app that is signed with the
+// same key, a terminal's for one: it has that app's permissions from the first moment, and
+// the two read each other's files.  It has to be so at the first install.  The manifest has
+// no such attribute otherwise, so it comes from a manifest of the build types, which the
+// merger lays over the main one.
+if (rootProject.hasProperty("sharedUserId")) {
+    def overlay = layout.buildDirectory.file("generated/sharedUser/AndroidManifest.xml").get().asFile
+    overlay.parentFile.mkdirs()
+    overlay.text = """<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sharedUserId="${rootProject.property("sharedUserId")}" />
+"""
+    android.sourceSets.debug.manifest.srcFile overlay
+    android.sourceSets.release.manifest.srcFile overlay
 }
 
 autoResConfig {
