@@ -3,6 +3,7 @@ package rikka.shizuku.shell;
 import android.app.ActivityManagerNative;
 import android.app.IActivityManager;
 import android.content.Intent;
+import android.content.pm.PermissionInfo;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
@@ -53,6 +54,9 @@ public class ShizukuShellLoader {
 
         String managerApplicationId = System.getenv("MANAGER_APPLICATION_ID");
         if (TextUtils.isEmpty(managerApplicationId) || "MANAGER_PKG".equals(managerApplicationId)) {
+            managerApplicationId = installedAs();
+        }
+        if (managerApplicationId == null) {
             managerApplicationId = builtFor();
         }
 
@@ -97,6 +101,39 @@ public class ShizukuShellLoader {
 
             am.startActivityAsUser(null, callingPackage, activityIntent, null, null, null, 0, 0, null, null, Os.getuid() / 100000);
         }
+    }
+
+    /**
+     * The manager as it is installed here: the package that defines Shizuku's permission.
+     * It can be installed under a name of the user's choosing (Settings, Stealth mode), and
+     * this is what the manager itself tells a client to ask for in place of a package name
+     * (StealthTutorialActivity, getShizukuPackageName).  Without it a rish that was not
+     * exported again after the rename asks a package that is gone, and waits for nothing.
+     *
+     * By name, as below: the permission service is Android 11's, and before that the
+     * package service has the same call.  Null where neither answers or nothing defines it.
+     */
+    private static String installedAs() {
+        String[][] services = {
+                {"permissionmgr", "android.permission.IPermissionManager$Stub"},
+                {"package", "android.content.pm.IPackageManager$Stub"},
+        };
+        for (String[] service : services) {
+            try {
+                Object manager = Class.forName(service[1])
+                        .getMethod("asInterface", IBinder.class)
+                        .invoke(null, ServiceManager.getService(service[0]));
+                PermissionInfo info = (PermissionInfo) manager.getClass()
+                        .getMethod("getPermissionInfo", String.class, String.class, int.class)
+                        .invoke(manager, "moe.shizuku.manager.permission.API_V23", callingPackage, 0);
+                if (info != null && !TextUtils.isEmpty(info.packageName)) {
+                    return info.packageName;
+                }
+            } catch (ReflectiveOperationException | RuntimeException notThisOne) {
+                // the next one, or the name this dex was built for
+            }
+        }
+        return null;
     }
 
     /**
