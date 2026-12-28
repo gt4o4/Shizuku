@@ -3,6 +3,7 @@ package moe.shizuku.manager.adb
 import android.annotation.SuppressLint
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.UserManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -35,6 +36,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLEngine
 import javax.net.ssl.X509ExtendedKeyManager
 import javax.net.ssl.X509ExtendedTrustManager
+import moe.shizuku.manager.ShizukuApplication.Companion.appContext
 
 private const val TAG = "AdbKey"
 
@@ -107,6 +109,7 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
         keyStore.load(null)
 
         return keyStore.getKey(ENCRYPTION_KEY_ALIAS, null) ?: run {
+            checkUnlocked()
             val parameterSpec = KeyGenParameterSpec.Builder(ENCRYPTION_KEY_ALIAS, KeyProperties.PURPOSE_DECRYPT or KeyProperties.PURPOSE_ENCRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
@@ -117,6 +120,13 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
             keyGenerator.generateKey()
         }
     }
+
+    // Before the first unlock a key that cannot be read is not one that is gone. A new one in its place would
+    // have to be paired again.
+    private fun isUnlocked() = Build.VERSION.SDK_INT < Build.VERSION_CODES.N ||
+            appContext.getSystemService(UserManager::class.java).isUserUnlocked
+
+    private fun checkUnlocked() = check(isUnlocked()) { "no new adb key before the first unlock" }
 
     private fun encrypt(plaintext: ByteArray, aad: ByteArray?): ByteArray? {
         if (plaintext.size > Int.MAX_VALUE - IV_SIZE_IN_BYTES - TAG_SIZE_IN_BYTES) {
@@ -156,9 +166,11 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
                 val keyFactory = KeyFactory.getInstance("RSA")
                 privateKey = keyFactory.generatePrivate(PKCS8EncodedKeySpec(plaintext)) as RSAPrivateKey
             } catch (e: Exception) {
+                if (!isUnlocked()) throw e
             }
         }
         if (privateKey == null) {
+            checkUnlocked()
             val keyPairGenerator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA)
             keyPairGenerator.initialize(RSAKeyGenParameterSpec(2048, RSAKeyGenParameterSpec.F4))
             val keyPair = keyPairGenerator.generateKeyPair()
