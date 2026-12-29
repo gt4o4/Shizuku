@@ -75,6 +75,10 @@ internal object Startup {
     private lateinit var context: Context
     private val resolver get() = context.contentResolver
     private val kept: SharedPreferences by lazy { context.getSharedPreferences("startup", Context.MODE_PRIVATE) }
+
+    /** Where wireless debugging is trusted, by the addresses of the access points. */
+    private val networks: Set<String> get() = kept.getStringSet(NETWORKS, emptySet())!!
+
     private fun file(name: String) = File(context.filesDir, "startup.$name")
 
     /** This start of the phone, by the name that the kernel gave it. */
@@ -190,9 +194,9 @@ internal object Startup {
     private fun startServer(port: Int, key: AdbKey) = AdbClient("127.0.0.1", port, key).use { adb ->
         adb.connect()
         note("connected")
-        val networks = kept.getStringSet(NETWORKS, emptySet())!!
+        val networks = networks
         val said = StringBuilder()
-        adb.command("shell:" + networks.joinToString("") { "${trust(it)} > /dev/null; " } + Starter.internalCommand) { said.append(String(it)) }
+        adb.command("shell:" + telling(networks) + Starter.internalCommand) { said.append(String(it)) }
         note("told Android ${networks.size} networks")
         said.trim().lines().forEach(::note)
         check("exit with 0" in said) { "no server" }
@@ -216,35 +220,73 @@ internal object Startup {
      * soon as it gets to that, and says "on" once more when it has found the port. So we look for half a minute, and
      * not more often than this: with an answer to each "on" at once, by an observer of the setting, Android found
      * the port of the time before and said "on" again, 48 times in 1.2 seconds.
+     *
+     * Where it is off, Android is told the networks that it has missed.
      */
     private fun switchOff() {
         wireless = false
+        var hasAll = false
         repeat(15) {
             Thread.sleep(SETTLED)
             if (goesDown) return
             if (wireless) {
                 wireless = false
                 note("switched off again")
+            } else if (!hasAll) {
+                hasAll = tellMissed()
             }
         }
     }
 
-    /** From what Android itself has written down. An empty list is one that it has lost. */
+    /**
+     * Android takes no network while wireless debugging is on, and the one that it is in switches it on. So of those
+     * that it is told in a row it misses all that come after that one. Says whether it has them all.
+     */
+    private fun tellMissed(): Boolean {
+        try {
+            val known = knownNetworks()
+            // Of a row it has the first at least. So there is no server yet that could say.
+            if (known.isEmpty()) return false
+            val missed = networks - known
+            if (missed.isEmpty()) {
+                note("Android has all ${networks.size} networks")
+                return true
+            }
+            shell("sh", "-c", telling(missed))
+            note("told Android ${missed.size} networks that it had missed")
+        } catch (e: Exception) {
+            note("$e")
+        }
+        return false
+    }
+
+    /**
+     * Those that Android has are ours too. What it has not stays in ours all the same: it loses them at a start, and
+     * can miss some of those that it is told afterwards.
+     */
     fun rememberNetworks() {
         try {
-            val service = IShizukuService.Stub.asInterface(Shizuku.getBinder() ?: return)
-            val dump = ParcelFileDescriptor.AutoCloseInputStream(service.newProcess(arrayOf("dumpsys", "adb"), null, null).inputStream)
-                .use { String(it.readBytes(), Charsets.ISO_8859_1) }
-            // Binary XML: a text has its length before it, 17 for the address of an access point.
-            val networks = Regex("\u0000\u0011((?:[0-9a-f]{2}:){5}[0-9a-f]{2})").findAll(dump).map { it.groupValues[1] }.toSet()
-            if (networks.isNotEmpty()) kept.edit().putStringSet(NETWORKS, networks).commit()
+            val known = knownNetworks()
+            if (!networks.containsAll(known)) kept.edit().putStringSet(NETWORKS, networks + known).commit()
         } catch (e: Exception) {
             Log.w(TAG, "networks", e)
         }
     }
 
-    /** IAdbManager.allowWirelessDebugging(always, address), by the number that it has in this Android. */
-    private fun trust(address: String) = "service call adb $allow i32 1 s16 $address"
+    /** From what Android itself has written down, which its report on adb has in it. */
+    private fun knownNetworks(): Set<String> =
+        // Binary XML: a text has its length before it, 17 for the address of an access point.
+        Regex("\u0000\u0011((?:[0-9a-f]{2}:){5}[0-9a-f]{2})").findAll(shell("dumpsys", "adb")).map { it.groupValues[1] }.toSet()
+
+    /** What the shell user is told by a command. Nothing where no server runs to have it from. */
+    private fun shell(vararg command: String): String {
+        val service = IShizukuService.Stub.asInterface(Shizuku.getBinder() ?: return "")
+        return ParcelFileDescriptor.AutoCloseInputStream(service.newProcess(command, null, null).inputStream)
+            .use { String(it.readBytes(), Charsets.ISO_8859_1) }
+    }
+
+    /** IAdbManager.allowWirelessDebugging(always, address) for each, by the number that it has in this Android. */
+    private fun telling(networks: Set<String>) = networks.joinToString("") { "service call adb $allow i32 1 s16 $it > /dev/null; " }
 
     @delegate:SuppressLint("PrivateApi", "BlockedPrivateApi")
     private val allow by lazy {
