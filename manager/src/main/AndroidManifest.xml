@@ -234,6 +234,15 @@
             </intent-filter>
         </receiver>
 
+        <!-- For the terminal, whether or not we start by ourselves. -->
+        <receiver
+            android:name=".startup.TerminalReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".receiver.BootCompleteReceiver"
             android:enabled="false"
